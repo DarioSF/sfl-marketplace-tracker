@@ -9,11 +9,12 @@ import {
 import type { Currency, HistoryPoint } from "../types";
 import { computeChartPrecision, formatChange, formatDateTime, formatPriceValue } from "../utils/format";
 
-export type RangeKey = "24h" | "7d" | "30d" | "all";
+export type RangeKey = "24h" | "7d" | "30d" | "90d" | "all";
 
 interface PriceChartProps {
   points: HistoryPoint[];
   currency: Currency;
+  onCurrencyChange: (c: Currency) => void;
   flowerPriceUsd: number | null;
   loading: boolean;
   error: string | null;
@@ -25,12 +26,14 @@ const RANGE_OPTIONS: { key: RangeKey; label: string; seconds: number | null }[] 
   { key: "24h", label: "24h", seconds: 24 * 3600 },
   { key: "7d", label: "7d", seconds: 7 * 24 * 3600 },
   { key: "30d", label: "30d", seconds: 30 * 24 * 3600 },
+  { key: "90d", label: "90d", seconds: 90 * 24 * 3600 },
   { key: "all", label: "Todo", seconds: null },
 ];
 
 export function PriceChart({
   points,
   currency,
+  onCurrencyChange,
   flowerPriceUsd,
   loading,
   error,
@@ -64,7 +67,6 @@ export function PriceChart({
     const cutoff = latestTs - opt.seconds;
     const inRange = normalizedPoints.filter((pt) => pt.t >= cutoff);
 
-    // Ensure at least 2 points when available so a continuous line renders nicely
     if (inRange.length < 2 && normalizedPoints.length >= 2) {
       return normalizedPoints.slice(-2);
     }
@@ -101,6 +103,10 @@ export function PriceChart({
   }, [seriesData]);
 
   useEffect(() => {
+    setHoverPoint(null);
+  }, [currency, range]);
+
+  useEffect(() => {
     const el = containerRef.current;
     if (!el || seriesData.length === 0) {
       if (chartRef.current) {
@@ -119,7 +125,7 @@ export function PriceChart({
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: 340,
+      height: 360,
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
         textColor: "#b8a995",
@@ -207,7 +213,8 @@ export function PriceChart({
     };
   }, [seriesData, periodStats?.pct]);
 
-  const activePoint = hoverPoint ??
+  const activePoint =
+    hoverPoint ??
     (seriesData.length > 0
       ? {
           time: Number(seriesData[seriesData.length - 1].time),
@@ -237,6 +244,7 @@ export function PriceChart({
               <div className="chart-readout-date">
                 {hoverPoint ? "Punto seleccionado: " : "Último registro: "}
                 {formatDateTime(activePoint.time)}
+                {currency === "USD" && " · USD calculado con tipo de cambio histórico"}
               </div>
             </>
           ) : (
@@ -244,17 +252,37 @@ export function PriceChart({
           )}
         </div>
 
-        <div className="range-pills" role="group" aria-label="Rango temporal">
-          {RANGE_OPTIONS.map((opt) => (
+        <div className="chart-controls-right">
+          <div className="currency-toggle compact" role="group" aria-label="Moneda de la gráfica">
             <button
-              key={opt.key}
               type="button"
-              className={`range-pill ${range === opt.key ? "active" : ""}`}
-              onClick={() => onRangeChange(opt.key)}
+              className={currency === "FLOWER" ? "active" : ""}
+              onClick={() => onCurrencyChange("FLOWER")}
             >
-              {opt.label}
+              FLOWER
             </button>
-          ))}
+            <button
+              type="button"
+              className={currency === "USD" ? "active" : ""}
+              disabled={flowerPriceUsd === null}
+              onClick={() => onCurrencyChange("USD")}
+            >
+              USD
+            </button>
+          </div>
+
+          <div className="range-pills" role="group" aria-label="Rango temporal">
+            {RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`range-pill ${range === opt.key ? "active" : ""}`}
+                onClick={() => onRangeChange(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

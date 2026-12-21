@@ -1,17 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BarChart3,
+  Clock,
+  Coins,
+  Radar,
   Search,
   SlidersHorizontal,
+  Sparkles,
+  Store,
   TrendingDown,
   TrendingUp,
-  Clock,
-  Sparkles,
   X,
-  BarChart3,
-  Coins,
+  Zap,
 } from "lucide-react";
-import type { CategoryKey, Currency, MarketItem, MarketSnapshot, SortKey } from "./types";
+import type {
+  ActiveTab,
+  BuffEntry,
+  BuffsCatalog,
+  CategoryKey,
+  Currency,
+  MarketItem,
+  MarketSnapshot,
+  SignalFilter,
+  SortKey,
+} from "./types";
 import {
+  BUFF_CATEGORY_LIST,
   CATEGORY_META,
   formatChange,
   formatCompact,
@@ -20,11 +34,14 @@ import {
   formatPriceValue,
   formatRelativeUpdate,
   getCategoryMeta,
+  getSignalMeta,
 } from "./utils/format";
 import { ItemImage } from "./components/ItemImage";
 import { ItemDetail } from "./components/ItemDetail";
+import { MarketRadar } from "./components/MarketRadar";
 
 const PAGE_SIZE = 48;
+const CURRENCY_STORAGE_KEY = "sfl-market.currency";
 
 const CATEGORY_ORDER: CategoryKey[] = [
   "all",
@@ -36,41 +53,76 @@ const CATEGORY_ORDER: CategoryKey[] = [
   "economies",
 ];
 
-function parseItemSlugFromHash(hash: string): string | null {
-  const m = hash.match(/^#\/item\/(.+)$/);
-  if (!m) return null;
+function loadSavedCurrency(): Currency {
   try {
-    return decodeURIComponent(m[1]).replace(/\/+$/, "");
+    const val = localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (val === "USD" || val === "FLOWER") return val;
   } catch {
-    return m[1];
+    // ignore storage errors
   }
+  return "FLOWER";
+}
+
+function parseRoute(hash: string): { tab: ActiveTab; itemSlug: string | null } {
+  const m = hash.match(/^#\/item\/(.+)$/);
+  if (m) {
+    try {
+      return { tab: "marketplace", itemSlug: decodeURIComponent(m[1]).replace(/\/+$/, "") };
+    } catch {
+      return { tab: "marketplace", itemSlug: m[1] };
+    }
+  }
+  if (hash === "#/radar") {
+    return { tab: "radar", itemSlug: null };
+  }
+  return { tab: "marketplace", itemSlug: null };
 }
 
 export function App() {
   const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
+  const [buffsCatalog, setBuffsCatalog] = useState<BuffsCatalog | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [currency, setCurrency] = useState<Currency>("FLOWER");
+  const [currency, setCurrencyState] = useState<Currency>(() => loadSavedCurrency());
   const [category, setCategory] = useState<CategoryKey>("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("volume24h_desc");
   const [onlyListed, setOnlyListed] = useState(true);
+  const [onlyBuffed, setOnlyBuffed] = useState(false);
+  const [buffCategory, setBuffCategory] = useState<string>("all");
+  const [signalFilter, setSignalFilter] = useState<SignalFilter>("all");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
-    parseItemSlugFromHash(window.location.hash)
-  );
+
+  const initialRoute = parseRoute(window.location.hash);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialRoute.tab);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(initialRoute.itemSlug);
+  const lastTabBeforeDetail = useRef<ActiveTab>(initialRoute.tab);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const setCurrency = (next: Currency) => {
+    setCurrencyState(next);
+    try {
+      localStorage.setItem(CURRENCY_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   useEffect(() => {
-    fetch("./data/market.json")
-      .then((res) => {
+    Promise.all([
+      fetch("./data/market.json").then((res) => {
         if (!res.ok) throw new Error(`No se pudo cargar market.json (HTTP ${res.status})`);
-        return res.json();
-      })
-      .then((data: MarketSnapshot) => {
-        setSnapshot(data);
+        return res.json() as Promise<MarketSnapshot>;
+      }),
+      fetch("./data/buffs.json")
+        .then((res) => (res.ok ? (res.json() as Promise<BuffsCatalog>) : null))
+        .catch(() => null),
+    ])
+      .then(([marketData, buffsData]) => {
+        setSnapshot(marketData);
+        setBuffsCatalog(buffsData);
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -81,7 +133,11 @@ export function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      setSelectedSlug(parseItemSlugFromHash(window.location.hash));
+      const route = parseRoute(window.location.hash);
+      setSelectedSlug(route.itemSlug);
+      if (!route.itemSlug) {
+        setActiveTab(route.tab);
+      }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -92,6 +148,7 @@ export function App() {
       if (
         e.key === "/" &&
         !selectedSlug &&
+        activeTab === "marketplace" &&
         document.activeElement?.tagName !== "INPUT" &&
         document.activeElement?.tagName !== "SELECT"
       ) {
@@ -101,11 +158,11 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedSlug]);
+  }, [selectedSlug, activeTab]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [category, search, sort, onlyListed]);
+  }, [category, search, sort, onlyListed, onlyBuffed, buffCategory, signalFilter]);
 
   const itemBySlug = useMemo(() => {
     const map = new Map<string, MarketItem>();
@@ -117,6 +174,11 @@ export function App() {
     return map;
   }, [snapshot]);
 
+  const getBuffEntry = (item: MarketItem): BuffEntry | null => {
+    if (!buffsCatalog) return null;
+    return buffsCatalog.byKey[item.key] ?? buffsCatalog.byName[item.name] ?? null;
+  };
+
   const selectedItem = selectedSlug ? itemBySlug.get(selectedSlug) ?? null : null;
 
   const filteredItems = useMemo(() => {
@@ -126,8 +188,17 @@ export function App() {
     const list = snapshot.items.filter((item) => {
       if (category !== "all" && item.category !== category) return false;
       if (onlyListed && item.floor === null && item.listingCount === 0) return false;
+      if (onlyBuffed && !item.hasBuff) return false;
+      if (buffCategory !== "all" && !(item.buffCategories ?? []).includes(buffCategory)) {
+        return false;
+      }
+      if (signalFilter !== "all" && (item.radar?.signal ?? "neutral") !== signalFilter) {
+        return false;
+      }
       if (q) {
-        const hay = `${item.name} ${item.id} ${item.category} ${item.key}`.toLowerCase();
+        const hay = `${item.name} ${item.id} ${item.category} ${item.key} ${
+          item.buffShort ?? ""
+        }`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -160,6 +231,11 @@ export function App() {
           const cb = b.change24h ?? Number.POSITIVE_INFINITY;
           return ca - cb;
         }
+        case "discount_desc": {
+          const da = a.radar?.vsSma30Pct ?? Number.POSITIVE_INFINITY;
+          const db = b.radar?.vsSma30Pct ?? Number.POSITIVE_INFINITY;
+          return da - db;
+        }
         case "listings_desc":
           return b.listingCount - a.listingCount || b.volume24h - a.volume24h;
         case "name_asc":
@@ -170,7 +246,7 @@ export function App() {
     });
 
     return sorted;
-  }, [snapshot, category, search, sort, onlyListed]);
+  }, [snapshot, category, search, sort, onlyListed, onlyBuffed, buffCategory, signalFilter]);
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
@@ -178,16 +254,25 @@ export function App() {
   );
 
   const openItem = (item: MarketItem) => {
+    lastTabBeforeDetail.current = activeTab;
     window.location.hash = `#/item/${encodeURIComponent(item.slug).replace(/%2F/g, "/")}`;
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const closeItem = () => {
-    window.location.hash = "#/";
+  const navigateTab = (tab: ActiveTab) => {
     setSelectedSlug(null);
+    setActiveTab(tab);
+    window.location.hash = tab === "radar" ? "#/radar" : "#/";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const closeItem = () => {
+    navigateTab(lastTabBeforeDetail.current);
   };
 
   const flowerUsd = snapshot?.flowerPriceUsd ?? null;
+  const totalSignalsCount =
+    (snapshot?.totals.signals?.buy ?? 0) + (snapshot?.totals.signals?.sell ?? 0);
 
   const getDisplayPrice = (item: MarketItem) => {
     if (item.price === null) return null;
@@ -206,15 +291,41 @@ export function App() {
     <div className="app-shell">
       <header className="site-header">
         <div className="container header-inner">
-          <button type="button" className="brand" onClick={closeItem}>
+          <button
+            type="button"
+            className="brand"
+            onClick={() => navigateTab("marketplace")}
+          >
             <span className="brand-emblem" aria-hidden="true">
               🌻
             </span>
             <div className="brand-text">
               <span className="brand-title">Sunflower Land Market</span>
-              <span className="brand-sub">Precios en vivo e histórico interactivo</span>
+              <span className="brand-sub">Precios, bufos reales y Radar estadístico</span>
             </div>
           </button>
+
+          <nav className="main-nav" aria-label="Secciones principales">
+            <button
+              type="button"
+              className={`nav-tab ${!selectedItem && activeTab === "marketplace" ? "active" : ""}`}
+              onClick={() => navigateTab("marketplace")}
+            >
+              <Store size={15} />
+              <span>Marketplace</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-tab radar-tab ${!selectedItem && activeTab === "radar" ? "active" : ""}`}
+              onClick={() => navigateTab("radar")}
+            >
+              <Radar size={15} />
+              <span>Oportunidades / Radar</span>
+              {totalSignalsCount > 0 && (
+                <span className="nav-badge">{formatNumber(totalSignalsCount, 0)}</span>
+              )}
+            </button>
+          </nav>
 
           <div className="header-right">
             {flowerUsd !== null && (
@@ -225,7 +336,7 @@ export function App() {
               </div>
             )}
 
-            <div className="currency-toggle" role="group" aria-label="Moneda">
+            <div className="currency-toggle" role="group" aria-label="Moneda global">
               <button
                 type="button"
                 className={currency === "FLOWER" ? "active" : ""}
@@ -264,20 +375,37 @@ export function App() {
         {!loading && !error && snapshot && selectedItem && (
           <ItemDetail
             item={selectedItem}
+            buffEntry={getBuffEntry(selectedItem)}
             currency={currency}
+            onCurrencyChange={setCurrency}
             flowerPriceUsd={flowerUsd}
             updatedAt={snapshot.updatedAt}
             onBack={closeItem}
           />
         )}
 
-        {!loading && !error && snapshot && !selectedItem && (
+        {!loading && !error && snapshot && !selectedItem && activeTab === "radar" && (
+          <MarketRadar
+            items={snapshot.items}
+            currency={currency}
+            flowerPriceUsd={flowerUsd}
+            onSelectItem={openItem}
+          />
+        )}
+
+        {!loading && !error && snapshot && !selectedItem && activeTab === "marketplace" && (
           <>
             <section className="kpi-bar" aria-label="Resumen del mercado">
               <div className="kpi-card">
-                <span className="kpi-label">Ítems rastreados</span>
+                <span className="kpi-label">Ítems / Con bufo</span>
                 <strong className="kpi-value">
                   {formatNumber(snapshot.totals.itemCount, 0)}
+                  {snapshot.totals.buffedItemCount ? (
+                    <span className="kpi-accent">
+                      {" "}
+                      · ⚡ {formatNumber(snapshot.totals.buffedItemCount, 0)}
+                    </span>
+                  ) : null}
                 </strong>
               </div>
               <div className="kpi-card">
@@ -289,11 +417,15 @@ export function App() {
                 </strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Listados / Ofertas</span>
-                <strong className="kpi-value">
-                  {formatCompact(snapshot.totals.activeListings)}{" "}
-                  <span className="kpi-sep">/</span>{" "}
-                  {formatCompact(snapshot.totals.activeOffers)}
+                <span className="kpi-label">Señales Radar</span>
+                <strong className="kpi-value kpi-signals">
+                  <span className="pos">
+                    {formatNumber(snapshot.totals.signals?.buy ?? 0, 0)} compra
+                  </span>
+                  <span className="kpi-sep">·</span>
+                  <span className="neg">
+                    {formatNumber(snapshot.totals.signals?.sell ?? 0, 0)} venta
+                  </span>
                 </strong>
               </div>
               <div className="kpi-card">
@@ -314,7 +446,7 @@ export function App() {
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Buscar ítem por nombre o ID (ej. Wood, Kuebiko, Bud #12)..."
+                    placeholder="Buscar ítem o bufo (ej. Wood, Kuebiko, +0.2 Wood, XP, Fish)..."
                     aria-label="Buscar ítem"
                   />
                   {search && (
@@ -338,6 +470,7 @@ export function App() {
                   >
                     <option value="volume24h_desc">Volumen 24h (mayor)</option>
                     <option value="volume_desc">Volumen total (mayor)</option>
+                    <option value="discount_desc">Mayor descuento vs media 30d</option>
                     <option value="price_desc">Precio (mayor a menor)</option>
                     <option value="price_asc">Precio (menor a mayor)</option>
                     <option value="change24h_desc">Subida 24h (%)</option>
@@ -355,6 +488,62 @@ export function App() {
                   />
                   <span>Solo con floor activo</span>
                 </label>
+
+                <label className={`toggle-chip ${onlyBuffed ? "active-accent" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={onlyBuffed}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setOnlyBuffed(next);
+                      if (!next) setBuffCategory("all");
+                    }}
+                  />
+                  <Zap size={14} />
+                  <span>Solo con bufo</span>
+                </label>
+              </div>
+
+              <div className="subfilters-row">
+                <div className="subfilter-item">
+                  <span className="subfilter-label">Tipo de bufo:</span>
+                  <div className="pill-scroll">
+                    <button
+                      type="button"
+                      className={`mini-filter-pill ${buffCategory === "all" ? "active" : ""}`}
+                      onClick={() => setBuffCategory("all")}
+                    >
+                      Todos
+                    </button>
+                    {BUFF_CATEGORY_LIST.map((bc) => (
+                      <button
+                        key={bc}
+                        type="button"
+                        className={`mini-filter-pill ${buffCategory === bc ? "active" : ""}`}
+                        onClick={() => {
+                          setBuffCategory(bc);
+                          setOnlyBuffed(true);
+                        }}
+                      >
+                        {bc}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="subfilter-item signal-select-wrap">
+                  <Radar size={14} />
+                  <select
+                    value={signalFilter}
+                    onChange={(e) => setSignalFilter(e.target.value as SignalFilter)}
+                    aria-label="Filtrar por señal de Radar"
+                  >
+                    <option value="all">Señal: Todas</option>
+                    <option value="buy">Señal: Compra / Oportunidad</option>
+                    <option value="sell">Señal: Vender / Caro</option>
+                    <option value="neutral">Señal: Neutral</option>
+                  </select>
+                </div>
               </div>
 
               <div className="category-tabs" role="tablist" aria-label="Categorías">
@@ -392,7 +581,8 @@ export function App() {
                 <strong>{formatNumber(filteredItems.length, 0)}</strong> ítems
               </span>
               <span className="hint-chart">
-                <BarChart3 size={14} /> Haz clic en cualquier ítem para abrir su gráfica histórica
+                <BarChart3 size={14} /> Haz clic en cualquier ítem para abrir su gráfica histórica y
+                análisis Radar
               </span>
             </div>
 
@@ -400,7 +590,10 @@ export function App() {
               <div className="empty-state">
                 <Sparkles size={28} />
                 <h3>No se encontraron ítems</h3>
-                <p>Prueba cambiando el filtro de categoría, el texto de búsqueda o desactivando "Solo con floor activo".</p>
+                <p>
+                  Prueba ajustando los filtros de categoría, bufo, señal o desactivando "Solo con
+                  floor activo".
+                </p>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -408,6 +601,9 @@ export function App() {
                     setSearch("");
                     setCategory("all");
                     setOnlyListed(false);
+                    setOnlyBuffed(false);
+                    setBuffCategory("all");
+                    setSignalFilter("all");
                   }}
                 >
                   Restablecer filtros
@@ -420,6 +616,8 @@ export function App() {
                     const catMeta = getCategoryMeta(item.category);
                     const displayPrice = getDisplayPrice(item);
                     const secondary = getSecondaryPrice(item);
+                    const signal = item.radar?.signal ?? "neutral";
+                    const sigMeta = getSignalMeta(signal);
 
                     return (
                       <article
@@ -444,12 +642,22 @@ export function App() {
                             size="md"
                           />
                           <div className="card-head-meta">
-                            <span
-                              className="cat-pill sm"
-                              style={{ color: catMeta.color, background: catMeta.bg }}
-                            >
-                              {catMeta.label}
-                            </span>
+                            <div className="card-head-pills">
+                              {signal !== "neutral" && (
+                                <span
+                                  className={`signal-pill sm ${sigMeta.className}`}
+                                  title={item.radar?.reason}
+                                >
+                                  {sigMeta.shortLabel}
+                                </span>
+                              )}
+                              <span
+                                className="cat-pill sm"
+                                style={{ color: catMeta.color, background: catMeta.bg }}
+                              >
+                                {catMeta.label}
+                              </span>
+                            </div>
                             {item.change24h !== null ? (
                               <span
                                 className={`change-badge sm ${
@@ -476,6 +684,13 @@ export function App() {
                         <h2 className="card-title" title={item.name}>
                           {item.name}
                         </h2>
+
+                        {item.hasBuff && item.buffShort && (
+                          <div className="buff-badge card-buff" title={item.buffShort}>
+                            <Zap size={12} />
+                            <span>{item.buffShort}</span>
+                          </div>
+                        )}
 
                         <div className="card-price-block">
                           <div className="card-price-row">
@@ -535,8 +750,8 @@ export function App() {
       <footer className="site-footer">
         <div className="container footer-inner">
           <span>
-            Datos oficiales de la API comunitaria de Sunflower Land · Actualización automática cada
-            hora vía GitHub Actions
+            Datos oficiales de Sunflower Land · Histórico FLOWER/USD vía CoinGecko & GeckoTerminal ·
+            Actualización automática cada hora
           </span>
           {snapshot && <span>Reporte UTC: {snapshot.reportDate}</span>}
         </div>

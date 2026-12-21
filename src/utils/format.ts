@@ -1,4 +1,4 @@
-import type { Currency } from "../types";
+import type { ConfidenceLevel, Currency, SignalType } from "../types";
 
 export const CATEGORY_META: Record<
   string,
@@ -13,6 +13,17 @@ export const CATEGORY_META: Record<
   economies: { label: "Economies", short: "ECO", color: "#fb923c", bg: "rgba(251, 146, 60, 0.14)" },
 };
 
+export const BUFF_CATEGORY_LIST = [
+  "Crops",
+  "Fruits",
+  "Resources",
+  "Animals",
+  "Cooking / XP",
+  "Speed / Time",
+  "Fishing",
+  "Other",
+] as const;
+
 export function getCategoryMeta(cat: string) {
   return (
     CATEGORY_META[cat] ?? {
@@ -22,6 +33,34 @@ export function getCategoryMeta(cat: string) {
       bg: "rgba(203, 213, 225, 0.14)",
     }
   );
+}
+
+export function getSignalMeta(signal: SignalType | undefined) {
+  if (signal === "buy") {
+    return {
+      label: "Compra / Oportunidad",
+      shortLabel: "Compra",
+      className: "signal-buy",
+    };
+  }
+  if (signal === "sell") {
+    return {
+      label: "Vender / Caro",
+      shortLabel: "Venta",
+      className: "signal-sell",
+    };
+  }
+  return {
+    label: "Neutral",
+    shortLabel: "Neutral",
+    className: "signal-neutral",
+  };
+}
+
+export function getConfidenceMeta(level: ConfidenceLevel | undefined) {
+  if (level === "high") return { label: "Muestra alta", className: "conf-high" };
+  if (level === "medium") return { label: "Media", className: "conf-med" };
+  return { label: "Pocos datos", className: "conf-low" };
 }
 
 export function formatNumber(val: number | null | undefined, maxDecimals = 2): string {
@@ -85,7 +124,6 @@ export function computeChartPrecision(values: number[]): { precision: number; mi
   if (minVal < 0.001) return { precision: 6, minMove: 0.000001 };
   if (minVal < 0.01) return { precision: 5, minMove: 0.00001 };
   if (minVal < 1) return { precision: 4, minMove: 0.0001 };
-  if (minVal < 100) return { precision: 2, minMove: 0.01 };
   return { precision: 2, minMove: 0.01 };
 }
 
@@ -113,5 +151,10 @@ export function formatRelativeUpdate(isoDate: string): string {
   if (diffMin < 60) return `Hace ${diffMin} min`;
   const diffHours = Math.round(diffMin / 60);
   if (diffHours < 24) return `Hace ${diffHours} h`;
-  return new Date(ts).toLocaleDateString("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return new Date(ts).toLocaleDateString("es-ES", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }

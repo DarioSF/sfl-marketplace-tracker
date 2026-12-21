@@ -11,6 +11,11 @@ on:
         required: false
         default: "0"
         type: string
+      sync_buffs:
+        description: "Refresh NFT buffs catalog from sunflower-land/sunflower-land"
+        required: false
+        default: "false"
+        type: boolean
 
 permissions:
   contents: write
@@ -41,7 +46,18 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Fetch latest marketplace snapshot and update history
+      - name: Refresh NFT buffs catalog (daily at 00:00 UTC or manual)
+        if: github.event.inputs.sync_buffs == 'true' || startsWith(github.event.schedule, '0 *')
+        continue-on-error: true
+        run: |
+          HOUR="$(date -u +'%H')"
+          if [ "${{ github.event.inputs.sync_buffs }}" = "true" ] || [ "$HOUR" = "00" ]; then
+            python scripts/sync_buffs.py
+          else
+            echo "Skipping buffs sync on hour $HOUR UTC (runs daily at 00:00 UTC)."
+          fi
+
+      - name: Fetch latest marketplace snapshot, FLOWER/USD rate, history and Radar signals
         env:
           SFL_API_KEY: ${{ secrets.SFL_API_KEY }}
         run: |
@@ -58,7 +74,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No data changes to commit."
           else
-            git commit -m "chore(data): update marketplace prices $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git commit -m "chore(data): update marketplace prices and radar $(date -u +'%Y-%m-%d %H:%M UTC')"
             git push
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi

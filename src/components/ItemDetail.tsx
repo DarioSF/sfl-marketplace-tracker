@@ -1,20 +1,36 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, TrendingDown, TrendingUp, Activity, Layers, Tag, HandCoins } from "lucide-react";
-import type { Currency, HistoryPoint, MarketItem } from "../types";
+import {
+  Activity,
+  ArrowLeft,
+  HandCoins,
+  Layers,
+  Radar,
+  Sparkles,
+  Tag,
+  TrendingDown,
+  TrendingUp,
+  Zap,
+} from "lucide-react";
+import type { BuffEntry, Currency, HistoryPoint, MarketItem } from "../types";
 import {
   formatChange,
   formatCompact,
   formatDateTime,
   formatNumber,
+  formatPriceShort,
   formatPriceValue,
   getCategoryMeta,
+  getConfidenceMeta,
+  getSignalMeta,
 } from "../utils/format";
 import { ItemImage } from "./ItemImage";
 import { PriceChart, type RangeKey } from "./PriceChart";
 
 interface ItemDetailProps {
   item: MarketItem;
+  buffEntry: BuffEntry | null;
   currency: Currency;
+  onCurrencyChange: (c: Currency) => void;
   flowerPriceUsd: number | null;
   updatedAt: string;
   onBack: () => void;
@@ -22,7 +38,9 @@ interface ItemDetailProps {
 
 export function ItemDetail({
   item,
+  buffEntry,
   currency,
+  onCurrencyChange,
   flowerPriceUsd,
   updatedAt,
   onBack,
@@ -30,15 +48,14 @@ export function ItemDetail({
   const [points, setPoints] = useState<HistoryPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [range, setRange] = useState<RangeKey>("30d");
+  const [range, setRange] = useState<RangeKey>("90d");
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
 
-    const url = `./${item.historyPath}`;
-    fetch(url)
+    fetch(`./${item.historyPath}`)
       .then((res) => {
         if (!res.ok) {
           if (res.status === 404) return [];
@@ -65,11 +82,44 @@ export function ItemDetail({
   }, [item.historyPath]);
 
   const catMeta = getCategoryMeta(item.category);
-  const convert = (val: number | null) => {
-    if (val === null) return null;
+  const radar = item.radar;
+  const sigMeta = getSignalMeta(radar?.signal);
+  const confMeta = getConfidenceMeta(radar?.confidence);
+
+  const convert = (val: number | null | undefined) => {
+    if (val === null || val === undefined) return null;
     if (currency === "USD" && flowerPriceUsd !== null) return val * flowerPriceUsd;
     return val;
   };
+
+  // Compute currency-aware 24h change when viewing in USD if historical USD points exist
+  const displayChange24h = (() => {
+    if (currency === "FLOWER" || points.length < 2) return item.change24h;
+    const latest = points[points.length - 1];
+    const latestUsd =
+      latest.u !== undefined && latest.u !== null
+        ? latest.u
+        : flowerPriceUsd !== null
+        ? latest.p * flowerPriceUsd
+        : null;
+    if (latestUsd === null || latestUsd <= 0) return item.change24h;
+    const targetTs = latest.t - 86400;
+    const candidates = points.filter(
+      (pt) => pt.t >= latest.t - 48 * 3600 && pt.t <= latest.t - 12 * 3600
+    );
+    if (candidates.length === 0) return item.change24h;
+    const closest = candidates.reduce((best, pt) =>
+      Math.abs(pt.t - targetTs) < Math.abs(best.t - targetTs) ? pt : best
+    );
+    const refUsd =
+      closest.u !== undefined && closest.u !== null
+        ? closest.u
+        : flowerPriceUsd !== null
+        ? closest.p * flowerPriceUsd
+        : null;
+    if (refUsd === null || refUsd <= 0) return item.change24h;
+    return Number((((latestUsd - refUsd) / refUsd) * 100).toFixed(2));
+  })();
 
   const primaryVal = convert(item.price);
   const secondaryVal =
@@ -86,18 +136,33 @@ export function ItemDetail({
       ? ((item.floor - item.bestOffer) / item.floor) * 100
       : null;
 
-  const recentSnapshots = [...points].reverse().slice(0, 8);
+  const hasBuff = Boolean(buffEntry?.hasBuff || item.hasBuff);
+  const buffDetails =
+    buffEntry?.details && buffEntry.details.length > 0
+      ? buffEntry.details
+      : item.buffShort
+      ? [item.buffShort]
+      : [];
+  const buffCategories = buffEntry?.buffCategories ?? item.buffCategories ?? [];
+
+  const recentSnapshots = [...points].reverse().slice(0, 10);
+  const pct = radar?.percentile ?? 50;
 
   return (
     <section className="detail-view">
       <div className="detail-topbar">
         <button type="button" className="back-btn" onClick={onBack}>
           <ArrowLeft size={16} />
-          <span>Volver al Marketplace</span>
+          <span>Volver</span>
         </button>
-        <span className="detail-id-chip">
-          {item.collection} #{item.id}
-        </span>
+        <div className="detail-topbar-right">
+          {radar && (
+            <span className={`signal-pill ${sigMeta.className}`}>{sigMeta.label}</span>
+          )}
+          <span className="detail-id-chip">
+            {item.collection} #{item.id}
+          </span>
+        </div>
       </div>
 
       <div className="detail-hero">
@@ -141,22 +206,106 @@ export function ItemDetail({
           </div>
           <div className="detail-price-meta">
             {secondaryVal && <span className="muted-val">{secondaryVal}</span>}
-            {item.change24h !== null && (
+            {displayChange24h !== null && (
               <span
                 className={`change-badge ${
-                  item.change24h > 0 ? "pos" : item.change24h < 0 ? "neg" : "flat"
+                  displayChange24h > 0 ? "pos" : displayChange24h < 0 ? "neg" : "flat"
                 }`}
               >
-                {item.change24h > 0 ? (
+                {displayChange24h > 0 ? (
                   <TrendingUp size={13} />
-                ) : item.change24h < 0 ? (
+                ) : displayChange24h < 0 ? (
                   <TrendingDown size={13} />
                 ) : null}
-                {formatChange(item.change24h)} (24h)
+                {formatChange(displayChange24h)} (24h {currency})
               </span>
             )}
           </div>
         </div>
+      </div>
+
+      {/* Buffs + Radar Side-by-Side / Stacked Panels */}
+      <div className={`detail-insights-grid ${hasBuff ? "two-col" : "one-col"}`}>
+        {hasBuff && (
+          <div className="buff-detail-card">
+            <div className="buff-detail-head">
+              <div className="buff-detail-title">
+                <Zap size={17} />
+                <h2>Bufos del NFT</h2>
+              </div>
+              <div className="buff-cat-pills">
+                {buffCategories.map((c) => (
+                  <span key={c} className="buff-cat-pill">
+                    {c}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <ul className="buff-detail-list">
+              {buffDetails.map((line, i) => (
+                <li key={i}>
+                  <Sparkles size={13} />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {radar && (
+          <div className={`radar-detail-card ${sigMeta.className}`}>
+            <div className="radar-detail-head">
+              <div className="radar-detail-title">
+                <Radar size={17} />
+                <h2>Señal Estadística del Radar</h2>
+              </div>
+              <div className="radar-detail-badges">
+                <span className={`signal-pill ${sigMeta.className}`}>{sigMeta.label}</span>
+                <span className={`conf-pill ${confMeta.className}`}>
+                  {confMeta.label} ({radar.daysOfHistory}d)
+                </span>
+              </div>
+            </div>
+
+            <p className="radar-detail-reason">{radar.reason}</p>
+
+            <div className="radar-metrics-row">
+              <div className="radar-metric">
+                <span>Media 7d (SMA7)</span>
+                <strong>{formatPriceValue(convert(radar.sma7), currency)}</strong>
+              </div>
+              <div className="radar-metric">
+                <span>Media 30d (SMA30)</span>
+                <strong>{formatPriceValue(convert(radar.sma30), currency)}</strong>
+              </div>
+              <div className="radar-metric">
+                <span>Percentil periodo</span>
+                <strong>
+                  {radar.percentile !== null ? `${radar.percentile.toFixed(0)}%` : "—"}
+                </strong>
+              </div>
+              <div className="radar-metric">
+                <span>Z-score</span>
+                <strong>{radar.zScore !== null ? radar.zScore.toFixed(2) : "—"}</strong>
+              </div>
+            </div>
+
+            <div className="percentile-bar-wrap">
+              <div className="percentile-track">
+                <div
+                  className={`percentile-marker ${radar.signal}`}
+                  style={{ left: `${Math.max(2, Math.min(98, pct))}%` }}
+                />
+              </div>
+              <div className="percentile-labels">
+                <span>Mín: {formatPriceShort(convert(radar.periodMin), currency)}</span>
+                <span>Posición actual en rango 90d</span>
+                <span>Máx: {formatPriceShort(convert(radar.periodMax), currency)}</span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="detail-stats-grid">
@@ -196,7 +345,7 @@ export function ItemDetail({
               : `${formatCompact(item.volume24h)} FLOWER`}
           </div>
           <div className="stat-sub">
-            {formatNumber(item.trades24h, 0)} operaciones hoy · Última venta:{" "}
+            {formatNumber(item.trades24h, 0)} operaciones hoy · Últ. venta:{" "}
             {formatPriceValue(convert(item.latestSale), currency)}
           </div>
         </div>
@@ -221,6 +370,7 @@ export function ItemDetail({
       <PriceChart
         points={points}
         currency={currency}
+        onCurrencyChange={onCurrencyChange}
         flowerPriceUsd={flowerPriceUsd}
         loading={loading}
         error={error}
@@ -237,7 +387,7 @@ export function ItemDetail({
                 <tr>
                   <th>Fecha (hora local)</th>
                   <th>Precio (FLOWER)</th>
-                  <th>Precio (USD)</th>
+                  <th>Precio (USD histórico)</th>
                 </tr>
               </thead>
               <tbody>
