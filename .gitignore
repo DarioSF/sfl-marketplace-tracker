@@ -1,0 +1,24 @@
+# Secrets and environment variables
+.env
+.env.*
+*.env
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build outputs
+dist/
+*.tsbuildinfo
+
+# Temporary files and API samples
+tmp/
+.tmp/
+sample_*.json
+*.log
+.DS_Store
+Thumbs.db

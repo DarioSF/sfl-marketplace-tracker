@@ -1,0 +1,73 @@
+name: Update Marketplace Prices
+
+on:
+  schedule:
+    # Runs every hour on the hour (UTC) — well within API rate limits (1 req / 5s)
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      backfill_days:
+        description: "Optional number of past UTC days to backfill (0 = live update only)"
+        required: false
+        default: "0"
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update-prices
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch latest marketplace snapshot and update history
+        env:
+          SFL_API_KEY: ${{ secrets.SFL_API_KEY }}
+        run: |
+          BACKFILL="${{ inputs.backfill_days || '0' }}"
+          python scripts/fetch_market.py --backfill-days "$BACKFILL"
+
+      - name: Commit and push updated data
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data scripts/catalog_cache.json
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No data changes to commit."
+          else
+            git commit -m "chore(data): update marketplace prices $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
