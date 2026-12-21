@@ -376,7 +376,7 @@ def merge_history_points(
             entry["u"] = clean_num(pt["u"])
 
         if t in by_ts:
-            by_ts[t] = entry
+            # Never overwrite an already-recorded historical timestamp
             continue
 
         # If this is a live append strictly newer than the last point, avoid flooding flat data
